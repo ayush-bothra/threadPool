@@ -1,0 +1,18 @@
+# Build
+build/
+out/
+*.o
+*.obj
+*.exe
+
+# Compilation database
+compile_commands.json
+
+# Editor
+.clangd
+.cache/
+.vscode/
+.idea/
+
+# Binaries
+a.out
