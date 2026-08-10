@@ -1,10 +1,10 @@
-#include <cstddef> // provides: size_t, ptrdiff_t
-#include <iterator>
+#include <cstddef>          // provides: size_t, ptrdiff_t
 #include <memory>           // provides: allocator<T>, construct_at, destroy_at
                             // uninitialized_move
 #include <initializer_list> // provides: intializer_list<T>
 #include <stdexcept>        // provides: out_of_range, length_error
-#include <utility>          // provides: move, forward, swap
+#include <type_traits> // provides: is_nothrow checks for move copy and swap (not used here)
+#include <utility> // provides: move, forward, swap
 
 template <typename T> class DynamicArray {
 private:
@@ -17,25 +17,45 @@ private:
     // vector full, need to reassign buffer
     T *old_data = this->data_;
     std::size_t old_capacity = this->capacity_;
-    this->capacity_ *= 2;
-    T *buffer = allocator_.allocate(this->capacity_);
+    std::size_t new_capacity = this->capacity_ * 2;
+    T *buffer = allocator_.allocate(new_capacity);
 
-    std::uninitialized_move(old_data, old_data + this->size_, buffer);
-    for (int i = 0; i < this->size_; i++) {
-      allocator_.destroy_at(old_data + i);
+    // try moving/copying data (whichever is preferred)
+    try {
+      if constexpr (std::is_nothrow_move_constructible_v<T> ||
+                    !std::is_copy_constructible_v<T>) {
+        std::uninitialized_move(old_data, old_data + this->size_, buffer);
+      } else {
+        std::uninitialized_copy(old_data, old_data + this->size_, buffer);
+      }
+      // using an ellipsis handler to catch ANY possible error
+    } catch (...) {
+      allocator_.deallocate(buffer, new_capacity);
+      throw;
+    }
+
+    // deallocate unnecessary memory
+    for (std::size_t i = 0; i < this->size_; i++) {
+      std::destroy_at(old_data + i);
     }
     allocator_.deallocate(old_data, old_capacity);
+
+    // assign the new data and variables
     this->data_ = buffer;
+    this->capacity_ = new_capacity;
   }
 
 public:
+  using iterator = T *;
+  using const_iterator = const T *;
+
   DynamicArray() noexcept
       : data_(allocator_.allocate(1)), size_(0), capacity_(1) {}
 
   ~DynamicArray() noexcept {
     if (this->data_ != nullptr) {
-      for (int i = 0; i < this->size_; i++) {
-        allocator_.destroy_at(this->data_ + i);
+      for (std::size_t i = 0; i < this->size_; i++) {
+        std::destroy_at(this->data_ + i);
       }
       allocator_.deallocate(this->data_, this->capacity_);
       this->data_ = nullptr;
@@ -47,8 +67,28 @@ public:
   DynamicArray(const DynamicArray &other)
       : data_(allocator_.allocate(other.capacity_)), size_(other.size_),
         capacity_(other.capacity_) {
-    std::uninitialized_copy(other.data_, other.data_ + other.size_,
-                            this->data_);
+    try {
+      std::uninitialized_copy(other.data_, other.data_ + other.size_,
+                              this->data_);
+    } catch (...) {
+      allocator_.deallocate(this->data_, this->capacity_);
+      throw;
+    }
+  }
+
+  DynamicArray(std::initializer_list<T> l)
+      : data_(allocator_.allocate(l.size())), size_(l.size()),
+        capacity_(l.size()) {
+    try {
+      std::uninitialized_copy(l.begin(), l.end(), this->data_);
+    } catch (...) {
+      allocator_.deallocate(this->data_, l.size());
+      throw;
+    }
+  }
+
+  DynamicArray(std::size_t size) : data_(nullptr), size_(0), capacity_(size) {
+    this->resize(size);
   }
 
   // is this actually correct still, not sure
@@ -63,17 +103,8 @@ public:
     if (this == &other) {
       return *this;
     }
-
-    for (int i = 0; i < this->size_; i++) {
-      allocator_.destroy_at(this->data_ + i);
-    }
-    allocator_.deallocate(this->data_, this->capacity_);
-    this->data_ = allocator_.allocate(other.capacity_);
-    this->size_ = other.size_;
-    this->capacity_ = other.capacity_;
-    std::uninitialized_copy(other.data_, other.data_ + other.size_,
-                            this->data_);
-
+    DynamicArray temp(other);
+    this->swap(temp);
     return *this;
   }
 
@@ -83,7 +114,7 @@ public:
     }
 
     for (int i = 0; i < this->size_; i++) {
-      allocator_.destroy_at(this->data_ + i);
+      std::destroy_at(this->data_ + i);
     }
     allocator_.deallocate(this->data_, this->capacity_);
     // std::move does not move anything, its just there to change the
@@ -102,15 +133,19 @@ public:
   }
 
   // this is a template function, the idea is to let type deduction be handled
-  // by the template type instead of handling it using overloads (here U can be
-  // both const T and T as well) this is helpful in remove redundant code, since
-  // the forwarding handles the value type, so we do not need separate copy()
-  // and move() calls in two overloaded functions
+  // by the template type instead of handling it using overloads (here U can
+  // be both const T and T as well) this is helpful in remove redundant code,
+  // since the forwarding handles the value type, so we do not need separate
+  // copy() and move() calls in two overloaded functions
   template <typename U> void push_back(U &&v) {
+    this->emplace_back(std::forward<U>(v));
+  }
+
+  template <typename... U> void emplace_back(U &&...v) {
     if (this->size_ == this->capacity_) {
       grow();
     }
-    allocator_.construct_at(this->data_ + this->size_, std::forward<U>(v));
+    std::construct_at(this->data_ + this->size_, std::forward<U>(v)...);
     ++this->size_;
   }
 
@@ -121,20 +156,43 @@ public:
   bool empty() const { return (this->size_ == 0); }
 
   void clear() {
-    for (int i = 0; i < this->size_; i++) {
-      allocator_.destroy_at(this->data_ + i);
+    for (std::size_t i = 0; i < this->size_; i++) {
+      std::destroy_at(this->data_ + i);
     }
     this->size_ = 0;
+  }
+
+  void swap(DynamicArray<T> &other) noexcept {
+    std::swap(this->data_, other.data_);
+    std::swap(this->size_, other.size_);
+    std::swap(this->capacity_, other.capacity_);
   }
 
   void reserve(const std::size_t space) {
     if (this->capacity_ < space) {
       T *buffer = allocator_.allocate(space);
-      std::uninitialized_move(this->data_, this->data_ + this->size_, buffer);
-      for (std::size_t i = 0; i < this->size_; i++) {
-        allocator_.destroy_at(this->data_ + i);
+
+      if (this->data_ != nullptr) {
+        try {
+          if constexpr (std::is_nothrow_move_constructible_v<T> ||
+                        !std::is_copy_constructible_v<T>) {
+            std::uninitialized_move(this->data_, this->data_ + this->size_,
+                                    buffer);
+          } else {
+            std::uninitialized_copy(this->data_, this->data_ + this->size_,
+                                    buffer);
+          }
+        } catch (...) {
+          allocator_.deallocate(buffer, space);
+          throw;
+        }
+
+        for (std::size_t i = 0; i < this->size_; i++) {
+          std::destroy_at(this->data_ + i);
+        }
+        allocator_.deallocate(this->data_, this->capacity_);
       }
-      allocator_.deallocate(this->data_, this->capacity_);
+
       this->data_ = buffer;
       this->capacity_ = space;
     }
@@ -147,11 +205,18 @@ public:
         // use brace initalization for making sure
         // that the data_ present in default assigned
         // memory blocks is not garbage
-        allocator_.construct_at(this->data_ + i, T{});
+        try {
+          std::construct_at(this->data_ + i, T{});
+        } catch (...) {
+          for (std::size_t j = this->size_; j < i; j++) {
+            std::destroy_at(this->data_ + j);
+          }
+          throw;
+        }
       }
     } else if (newSize < this->size_) {
       for (std::size_t i = this->size_; i > newSize; i--) {
-        allocator_.destroy_at(this->data_ + (i - 1));
+        std::destroy_at(this->data_ + (i - 1));
       }
     }
     this->size_ = newSize;
@@ -161,9 +226,9 @@ public:
 
   T &operator[](const int index) { return this->data_[index]; }
 
-  void pop_back() {
+  void pop_back() noexcept {
     if (!this->empty()) {
-      allocator_.destroy_at(this->data_ + this->size_ - 1);
+      std::destroy_at(this->data_ + this->size_ - 1);
       --this->size_;
     }
   }
@@ -206,9 +271,9 @@ public:
     }
   }
 
-  const T *data() const { return this->data_; }
+  const T *data() const noexcept { return this->data_; }
 
-  T *data() { return this->data_; }
+  T *data() noexcept { return this->data_; }
 
   const T &at(std::size_t index) const {
     if (index >= this->size_) {
@@ -227,4 +292,11 @@ public:
     }
     return this->data_[index];
   }
+
+  iterator begin() noexcept { return this->data_; }
+  const_iterator begin() const noexcept { return this->data_; }
+  const_iterator cbegin() const noexcept { return this->begin(); }
+  iterator end() noexcept { return this->data_ + this->size_; }
+  const_iterator end() const noexcept { return this->data_ + this->size_; }
+  const_iterator cend() const noexcept { return this->end(); }
 };
