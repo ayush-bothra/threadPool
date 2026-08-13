@@ -17,6 +17,7 @@ g++ \
     -Wpedantic \
     -Wshadow \
     -Wconversion \
+    -Iinclude \
     -g \
     "$src" \
     -o "$exe"

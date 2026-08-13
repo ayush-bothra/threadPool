@@ -1,3 +1,4 @@
+#pragma once
 #include <cstddef>          // provides: size_t, ptrdiff_t
 #include <memory>           // provides: allocator<T>, construct_at, destroy_at
                             // uninitialized_move
