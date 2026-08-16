@@ -88,7 +88,7 @@ public:
     }
   }
 
-  DynamicArray(std::size_t size) : data_(nullptr), size_(0), capacity_(size) {
+  DynamicArray(std::size_t size) : data_(nullptr), size_(0), capacity_(1) {
     this->resize(size);
   }
 
@@ -170,7 +170,7 @@ public:
   }
 
   void reserve(const std::size_t space) {
-    if (this->capacity_ < space) {
+    if (this->capacity_ <= space) {
       T *buffer = allocator_.allocate(space);
 
       if (this->data_ != nullptr) {
@@ -207,7 +207,7 @@ public:
         // that the data_ present in default assigned
         // memory blocks is not garbage
         try {
-          std::construct_at(this->data_ + i, T{});
+          std::construct_at(this->data_ + i);
         } catch (...) {
           for (std::size_t j = this->size_; j < i; j++) {
             std::destroy_at(this->data_ + j);
